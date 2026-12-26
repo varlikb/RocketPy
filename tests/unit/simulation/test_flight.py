@@ -388,7 +388,7 @@ def test_aerodynamic_forces(flight_calisto_custom_wind, flight_time, expected_va
     "flight_time, expected_values",
     [
         ("t_initial", (0, 0, 0)),
-        ("out_of_rail_time", (0, 2.248540, 25.700928)),
+        ("out_of_rail_time", (0, 2.247863, 25.693190)),
         (
             "apogee_time",
             (-11.328713, 17.626676, -0.000173),

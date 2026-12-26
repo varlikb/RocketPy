@@ -805,17 +805,13 @@ class Flight:
         # Add last time node
         phase.time_nodes.add_node(phase.time_bound, [], [], [])
 
-        # A thrust curve that starts at t > 0 leaves the rocket stationary at
-        # ignition-minus, so the solver (max_step defaults to inf) can take one
-        # huge step clean over the burn and the rocket never lifts off (#411).
-        # Force solver stops at ignition and burn-out so the burn is always
-        # sampled. Guarded to burn_start > 0, so ordinary motors are untouched.
-        motor = self.rocket.motor
-        burn_start = getattr(motor, "burn_start_time", 0) or 0
-        if burn_start > 0:
-            for t_burn in (motor.burn_start_time, motor.burn_out_time):
-                if phase.t < t_burn < phase.time_bound:
-                    phase.time_nodes.add_node(t_burn, [], [], [])
+        # While the thrust does not overcome the weight, the whole derivative of
+        # a rocket at rest on the rail is zero, so the solver (max_step defaults
+        # to inf) can take one huge step clean over the burn and the rocket never
+        # lifts off (#411, #1358). Force solver stops so the burn is always sampled.
+        for t_burn in self.__burn_time_nodes(phase):
+            if phase.t < t_burn < phase.time_bound:
+                phase.time_nodes.add_node(t_burn, [], [], [])
 
         # Organize time nodes
         phase.time_nodes.sort()
@@ -825,6 +821,60 @@ class Flight:
         if phase.clear:
             phase.time_nodes[0].parachutes = []
             phase.time_nodes[0].callbacks = []
+
+    def __burn_time_nodes(self, phase):
+        """Times at which the solver must stop so that it does not skip the burn.
+
+        Parameters
+        ----------
+        phase : FlightPhase
+            The current flight phase.
+
+        Returns
+        -------
+        list of float
+            Ignition and burn-out times, in seconds, if the burn starts after
+            t = 0. If the phase starts with the rocket held on the rail, also the
+            time at which it starts to move and the first point of the thrust
+            curve after that. An ordinary motor whose thrust overcomes the weight
+            from the start gets no extra stop.
+        """
+        motor = self.rocket.motor
+        times = []
+
+        burn_start = getattr(motor, "burn_start_time", 0) or 0
+        if burn_start > 0:
+            times += [motor.burn_start_time, motor.burn_out_time]
+
+        # pylint: disable-next=comparison-with-callable
+        if phase.derivative != self.udot_rail1:
+            return times
+
+        def is_held(t):
+            return not np.any(self.udot_rail1(t, self.y_sol))
+
+        if not is_held(phase.t):
+            return times
+
+        last_held = phase.t
+        thrust_times = motor.thrust.x_array
+        for t in thrust_times[thrust_times > phase.t]:
+            if is_held(t):
+                last_held = t
+                continue
+            # The derivative is still zero when the rocket starts to move, so the
+            # second stop is what makes the solver see the thrust.
+            first_moving = t
+            while first_moving - last_held > 1e-6:
+                middle = (first_moving + last_held) / 2
+                if is_held(middle):
+                    last_held = middle
+                else:
+                    first_moving = middle
+            times += [float(last_held), float(t)]
+            break
+
+        return times
 
     def __process_sensors_and_controllers_at_current_node(self, node, phase):
         """Process sensors and controllers at the current node.
@@ -1448,8 +1498,11 @@ class Flight:
             ):
                 continue  # Check next parachute
 
-            # Remove parachute from flight parachutes
-            self.parachutes.remove(parachute)
+            # Remove parachute from flight parachutes (if not already removed)
+            if parachute in self.parachutes:
+                self.parachutes.remove(parachute)
+            else:
+                continue  # Parachute already triggered, skip to next
 
             if self.__defer_trigger_on_rail(parachute, overshootable_node.t):
                 continue

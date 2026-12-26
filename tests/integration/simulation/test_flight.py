@@ -5,7 +5,7 @@ import numpy as np
 import numpy.testing as npt
 import pytest
 
-from rocketpy import Flight, Rocket, SolidMotor
+from rocketpy import Flight, GenericMotor, Rocket, SolidMotor
 
 plt.rcParams.update({"figure.max_open_warning": 0})
 
@@ -69,6 +69,86 @@ def test_flight_with_delayed_burn_leaves_rail(example_plain_env):
     assert flight.out_of_rail_time > 8.0
     assert flight.out_of_rail_velocity > 10.0
     assert flight.apogee - example_plain_env.elevation > 1000.0
+
+
+@pytest.mark.parametrize("burn_start", [0, 8])
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"max_time": 20},
+        {"rtol": 1e-9},
+        {"rtol": 1e-9, "max_time_step": 0.1},
+        {"max_time": 20, "ode_solver": "RK45"},
+    ],
+)
+def test_flight_with_thrust_starting_at_zero_leaves_rail(
+    example_plain_env, burn_start, options
+):
+    """Regression test for #1358: a thrust curve that starts at 0 N must lift the
+    rocket off the rail at the same time whatever ``max_time`` and ``rtol`` are.
+    Previously the solver could step over the whole burn, because the derivative
+    was zero at every time it was evaluated.
+    """
+    # Arrange
+    thrust_curve = np.loadtxt(
+        "data/motors/cesaroni/Cesaroni_M1670.eng", skiprows=1, comments=";"
+    )
+    thrust_curve = np.vstack([[0, 0], thrust_curve])
+    thrust_curve[:, 0] += burn_start
+    motor = GenericMotor(
+        thrust_source=thrust_curve,
+        burn_time=(burn_start, burn_start + 3.9),
+        chamber_radius=0.033,
+        chamber_height=0.6,
+        chamber_position=0.4,
+        propellant_initial_mass=2.9,
+        nozzle_radius=0.033,
+        dry_mass=1.8,
+        center_of_dry_mass_position=0.3,
+        dry_inertia=(0.125, 0.125, 0.002),
+    )
+    rocket = Rocket(
+        radius=0.0635,
+        mass=14.426,
+        inertia=(6.321, 6.321, 0.034),
+        power_off_drag=0.5,
+        power_on_drag=0.5,
+        center_of_mass_without_motor=0,
+    )
+    rocket.add_motor(motor, position=-1.255)
+
+    # Act
+    flight = Flight(
+        rocket=rocket,
+        environment=example_plain_env,
+        rail_length=5.2,
+        inclination=85,
+        terminate_on_apogee=True,
+        **options,
+    )
+
+    # Assert
+    assert flight.out_of_rail_time == pytest.approx(burn_start + 0.414, abs=0.005)
+
+
+def test_flight_with_thrust_below_weight_stays_on_rail(example_plain_env, calisto):
+    """A rocket whose thrust never overcomes its weight must not leave the rail."""
+    # Arrange
+    calisto.mass *= 100
+    calisto.evaluate_total_mass()
+
+    # Act
+    flight = Flight(
+        rocket=calisto,
+        environment=example_plain_env,
+        rail_length=5.2,
+        max_time=20,
+    )
+
+    # Assert
+    assert flight.out_of_rail_time == 0
+    assert flight.t_final == 20
 
 
 @pytest.mark.parametrize(
